@@ -1,0 +1,7 @@
+dump/
+state/
+wifi.conf
+*.bin
+*.lc
+__pycache__/
+.direnv/
