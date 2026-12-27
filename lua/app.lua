@@ -40,24 +40,9 @@ local function set_rgb_val(val)
   end
 end
 
-local function encode_nec_ir(addr, cmd)
-  -- Encode standard 38kHz NEC (16-bit LE addr + 16-bit LE cmd) to STM8 IR frame
-  local t = { "\001\165\003\160\140" } -- 01 a5 (38kHz) + 03 a0 8c (9ms + 4.5ms)
-  local function push16(v)
-    for i = 0, 15 do
-      local b = bit.band(bit.rshift(v, i), 1)
-      t[#t + 1] = b == 1 and "\081\110" or "\081\078" -- 51 6e (1) or 51 4e (0)
-    end
-  end
-  push16(addr)
-  push16(cmd)
-  t[#t + 1] = "\081\255\000\154\160\120\080" -- final 560us mark + trailer
-  local body = table.concat(t)
-  return "\193\000" .. string.char(bit.rshift(#body, 8), bit.band(#body, 0xff)) .. body
-end
-
-local function send_ir_bin(bin)
-  if #bin == 0 then return false, "empty" end
+local function send_ir_hex(hex)
+  local bin = from_hex(hex)
+  if #bin == 0 then return false end
   if #bin < 12 or bin:sub(1, 4) ~= "\000\000\000\000" then
     bin = "\000\000\000\0000000\000\011\001" .. string.char(#bin) .. bin
   end
@@ -65,10 +50,6 @@ local function send_ir_bin(bin)
   local pkt = zpack.pack("A>H>IA", "BL00", 51, #bin, bin)
   zpack.tl1msg(pkt, 51, #bin)
   return true
-end
-
-local function send_ir_hex(hex)
-  return send_ir_bin(from_hex(hex))
 end
 
 -- CRITICAL: Switch NodeMCU C layer (mep / zpack.tl1msg) to STM8 TL1 UART mode
@@ -185,15 +166,6 @@ _G.APP_HANDLER = function(conn, method, path, query, body, json_resp)
       return true
     end
     local sent = send_ir_hex(req.hex or req.code)
-    json_resp(conn, "200 OK", { ok = sent })
-    return true
-  elseif path == "/ir/nec" and method == "POST" then
-    local ok, req = pcall(cjson.decode, body)
-    if not ok or type(req) ~= "table" or req.addr == nil or req.cmd == nil then
-      json_resp(conn, "400 Bad Request", { ok = false, err = "missing addr/cmd" })
-      return true
-    end
-    local sent = send_ir_bin(encode_nec_ir(tonumber(req.addr), tonumber(req.cmd)))
     json_resp(conn, "200 OK", { ok = sent })
     return true
   elseif path == "/ir/learn" and method == "POST" then

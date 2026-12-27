@@ -8,7 +8,7 @@
                STM8S105 (原厂协处理器)
                     │ 板内串口 UART0 115200 8N1 (TL1 协议)
                ESP8266EX (原厂 NodeMCU + 开源 Lua 固件)
-                    ├── HTTP :80 ──► /light, /ir/nec, /ir/learn, /ir/send
+                    ├── HTTP :80 ──► /light, /ir/learn, /ir/send
                     ├── HTTP :80 ──► /ota/upload, /ota/reboot, /status, /eval
                     └── 实体按键 (GPIO5) ──► 本地短按开关 RGB 灯
 ```
@@ -22,8 +22,7 @@
   - `main.lua` 启动后先重置崩溃计数、连接 Wi-Fi（超时自动开启无密码兜底热点 `LS034SL-Rescue`）并拉起端口 `80` 救援/OTA 服务，延时 3 秒再以 `pcall` 安全加载业务脚本 `app.lua`。
 - **完整硬件能力**
   - **RGB 氛围灯**：通过 `mep.mep_tl1set(1, 0xff, 0x00RRGGBB, 0x04)` 控制 19 颗 5050 灯珠，支持开关、`#RRGGBB` 及 `r/g/b` 调色；
-  - **原生 38kHz NEC 红外合成**：已破译 STM8 红外帧格式，内置 `POST /ir/nec`，直接传 `addr` / `cmd` 即可发射任意 NEC 红外码，无需提前录制；
-  - **红外学习与原样回放**：支持 `POST /ir/learn` 捕获 STM8 上报的红外帧（`GET /state` 读取 `last_ir_hex`），再通过 `POST /ir/send` 原样回放；
+  - **通用红外学习与发射**：支持 `POST /ir/learn` 捕获 STM8 上报的原始红外脉冲帧（`GET /state` 读取 `last_ir_hex`），再通过 `POST /ir/send` 发射任意协议的 STM8 红外十六进制帧；
   - **实体按键**：`GPIO5`（NodeMCU 1 号脚）短按直接开关氛围灯并记忆上次颜色。
 
 ## 硬件信息
@@ -96,9 +95,8 @@ python3 tools/ota.py <设备IP> lua/main.lua lua/app.lua --token <你的Token> -
 | `/status` | `GET` | 返回剩余内存 `heap`、IP、MAC、RSSI、`app_loaded` |
 | `/state` | `GET` | 返回当前灯光状态（`on`、`r`、`g`、`b`、`led_val`）与最近学到的 `last_ir_hex` |
 | `/light` | `POST` | JSON：`{"on":true/false}`、`{"color":"#00ff88"}` 或 `{"r":0,"g":255,"b":136}` |
-| `/ir/nec` | `POST` | JSON：`{"addr":65280,"cmd":47430}`，板端直接合成 38kHz NEC 红外帧发射 |
 | `/ir/learn` | `POST` | JSON：`{"state":1}`，进入红外学习模式，按遥控器后从 `GET /state` 读取 `last_ir_hex` |
-| `/ir/send` | `POST` | JSON：`{"hex":"..."}`，通过 STM8 原样发射捕获到的红外十六进制帧 |
+| `/ir/send` | `POST` | JSON：`{"hex":"..."}`，通过 STM8 发射任意协议的红外十六进制帧 |
 | `/files` | `GET` | 列出 SPIFFS 文件清单 |
 | `/ota/upload?file=<name>` | `POST` | 上传文件至 SPIFFS |
 | `/ota/delete?file=<name>` | `POST` | 删除 SPIFFS 中的指定文件 |
