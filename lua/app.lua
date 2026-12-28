@@ -1,7 +1,8 @@
 -- LS034SL Application: STM8S105 UART TL1 Bridge (RGB Light + IR Learn/Send + Button)
 
 _G.STATE = {
-  on = false,
+  model = "LS034SL", api = 2, mac = wifi.sta.getmac(),
+  confirmed = false, revision = 0,
   r = 0,
   g = 0,
   b = 0,
@@ -26,24 +27,34 @@ local function from_hex(h)
   return (h:gsub("%s+", ""):gsub("..", function(c) return string.char(tonumber(c, 16) or 0) end))
 end
 
-local function set_rgb_val(val)
-  val = tonumber(val) or 0
-  mep.mep_tl1set(1, 0xff, val, 0x04)
-  _G.STATE.led_type = 0xff
-  _G.STATE.led_val = val
-  _G.STATE.on = (val ~= 0)
-  if val ~= 0 then
-    _G.STATE.last_rgb = val
-    _G.STATE.r = bit.band(bit.rshift(val, 16), 0xff)
-    _G.STATE.g = bit.band(bit.rshift(val, 8), 0xff)
-    _G.STATE.b = bit.band(val, 0xff)
+-- One pending HA request. A revision check also covers events between requests.
+local pending, wait_ticks, age = nil, 0, 0
+local function flush()
+  if pending then
+    local send = pending
+    pending = nil
+    pcall(send)
   end
+end
+local function changed()
+  _G.STATE.revision = _G.STATE.revision + 1
+  flush()
+end
+
+local function set_rgb_val(val)
+  if not val or val < 0 or val > 16777215 then return end
+  _G.STATE.confirmed = false
+  mep.mep_tl1set(1, 0xff, val, 0x04)
+  -- Never infer output from a request. Read back after the UART write.
+  age = 98
 end
 
 local function send_ir_hex(hex)
+  if type(hex) ~= "string" or #hex > 534 or #hex % 2 ~= 0 or hex:find("[^%x]") then return false end
   local bin = from_hex(hex)
   if #bin == 0 then return false end
   if #bin < 12 or bin:sub(1, 4) ~= "\000\000\000\000" then
+    if #bin > 255 then return false end
     bin = "\000\000\000\0000000\000\011\001" .. string.char(#bin) .. bin
   end
   _G.STATE.last_verb = 0
@@ -67,6 +78,16 @@ end, 0)
 
 -- Parse incoming TL1 frames from STM8S105 every 100ms
 tmr.alarm(3, 100, tmr.ALARM_AUTO, function()
+  wait_ticks = wait_ticks + 1
+  if wait_ticks >= 80 then flush() end
+  age = age + 1
+  if age == 100 or age == 120 or age % 150 == 0 then
+    mep.mep_tl1get(1)
+  end
+  if age >= 140 and _G.STATE.confirmed then
+    _G.STATE.confirmed = false
+    changed()
+  end
   if #uart_buf <= 3 then return end
   if not hdr then
     local r, sz, off = ai.odtl1_parse(uart_buf, 0, 0)
@@ -82,7 +103,10 @@ tmr.alarm(3, 100, tmr.ALARM_AUTO, function()
       _G.STATE.last_verb = verb
       if verb == 0x83 or verb == 0x84 or verb == 0x43 or verb == 0x87 then
         local _, idx, ty, val = zpack.unpack(payload, "bb>I", 13)
-        if idx == 1 then
+        if idx == 1 and val then
+          age = 0
+          local notify = not _G.STATE.confirmed or val ~= _G.STATE.led_val or ty ~= _G.STATE.led_type
+          _G.STATE.confirmed = true
           _G.STATE.led_type = ty
           _G.STATE.led_val = val
           _G.STATE.on = (val ~= 0)
@@ -92,15 +116,19 @@ tmr.alarm(3, 100, tmr.ALARM_AUTO, function()
             _G.STATE.g = bit.band(bit.rshift(val, 8), 0xff)
             _G.STATE.b = bit.band(val, 0xff)
           end
+          if notify then changed() end
         end
       elseif verb == 0x0b then
         _G.STATE.last_ir_hex = to_hex(payload)
         _G.STATE.last_ir_ts = tmr.now()
         _G.STATE.study = 0
+        changed()
       end
     end
   end
 end)
+
+mep.mep_tl1get(1)
 
 -- Physical button on GPIO5 (NodeMCU pin 1):
 -- Short press: toggle light; Long press (~5s): open 60s OTA rescue window (blue flash)
@@ -133,7 +161,13 @@ end)
 
 -- Register HTTP API routes
 _G.APP_HANDLER = function(conn, method, path, query, body, json_resp)
-  if path == "/state" and method == "GET" then
+  if path == "/events" and method == "GET" then
+    flush()
+    wait_ticks = 0
+    pending = function() json_resp(conn, "200 OK", {ok=true, state=_G.STATE}) end
+    if tonumber(query:match("rev=(%d+)")) ~= _G.STATE.revision then flush() end
+    return true
+  elseif path == "/state" and method == "GET" then
     json_resp(conn, "200 OK", { ok = true, state = _G.STATE })
     return true
   elseif path == "/light" and method == "POST" then

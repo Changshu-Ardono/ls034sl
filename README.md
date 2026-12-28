@@ -1,121 +1,95 @@
-# ls034sl
+# LifeSmart 超级碗闪联版 LS034SL
 
-适用于 **LifeSmart（云起）超级碗闪联版（`LS034SL`）** 的开源 Lua 固件与**纯局域网免拆 OTA 刷机工具链**，保留原装 **ESP8266EX + STM8S105** 双 MCU 架构与原厂 NodeMCU 底层驱动，将其改造为完全本地化、免云端的 360° 万能红外遥控器与 19 颗 5050 RGB 氛围灯，支持原生接入 **Home Assistant** 与后续无线 HTTP OTA。
+这套 Lua 固件让超级碗在局域网内独立工作，支持 RGB 氛围灯、红外学习与发射、实体按键和 Home Assistant 接入。首次刷写和日常更新均可通过 Wi-Fi 完成，无需拆机或连接云端。
 
-```text
-9× 红外发射 + 1× 红外接收 + 19× RGB 5050 灯珠 + 实体按键
-                    │
-               STM8S105 (原厂协处理器)
-                    │ 板内串口 UART0 115200 8N1 (TL1 协议)
-               ESP8266EX (原厂 NodeMCU + 开源 Lua 固件)
-                    ├── HTTP :80 ──► /light, /ir/learn, /ir/send
-                    ├── HTTP :80 ──► /ota/upload, /ota/reboot, /status, /eval
-                    └── 实体按键 (GPIO5) ──► 本地短按开关 RGB 灯
-```
-
-## 主要特性
-
-- **纯局域网免拆首刷（无需拆机、无需焊接、无需劫持云端）**
-  - 利用原厂 NodeMCU 开放的局域网 `TCP:12346` 本地服务与 `upgrade.lua` + `file.list` 加盐 MD5 校验机制，一条命令即可将开源 Lua 固件无线写入设备。
-- **防变砖双保险设计**
-  - 保留原厂 `init.lua` 的 10 次异常自动回退原厂备份（`f_*`）机制；
-  - `main.lua` 启动后先重置崩溃计数、连接 Wi-Fi（超时自动开启无密码兜底热点 `LS034SL-Rescue`）并拉起端口 `80` 救援/OTA 服务，延时 3 秒再以 `pcall` 安全加载业务脚本 `app.lua`。
-- **完整硬件能力**
-  - **RGB 氛围灯**：通过 `mep.mep_tl1set(1, 0xff, 0x00RRGGBB, 0x04)` 控制 19 颗 5050 灯珠，支持开关、`#RRGGBB` 及 `r/g/b` 调色；
-  - **通用红外学习与发射**：支持 `POST /ir/learn` 捕获 STM8 上报的原始红外脉冲帧（`GET /state` 读取 `last_ir_hex`），再通过 `POST /ir/send` 发射任意协议的 STM8 红外十六进制帧；
-  - **实体按键**：`GPIO5`（NodeMCU 1 号脚）短按直接开关氛围灯并记忆上次颜色。
-
-## 硬件信息
-
-| 功能         | 芯片 / 引脚                   | 说明                                                                                          |
-| ------------ | ----------------------------- | --------------------------------------------------------------------------------------------- |
-| Wi-Fi MCU    | ESP8266EX                     | 26MHz 晶振，1MB SPI Flash（W25Q80）；原厂运行 NodeMCU + SPIFFS（`0x081000`–`0x0affff`）       |
-| 协处理器 MCU | STM8S105                      | 16MHz，负责 9 颗红外发射管、1 颗红外接收管与 19 颗 RGB LED 驱动                               |
-| 板内串口     | ESP8266 `UART0` ↔ STM8 `UART` | `115200 8N1`，TL1 二进制帧（`10 02 <len> <payload> <crc8>`）；需先调用 `mep.set_lsrm(3)` 开启 |
-| 实体按键     | `GPIO5`（NodeMCU pin 1）      | 低电平触发，短按切换氛围灯开关                                                                |
-
-## 快速开始（免拆首刷）
+固件保留原厂 NodeMCU 和 STM8 驱动。ESP8266EX 负责联网与 HTTP 服务，STM8S105 驱动 19 颗 RGB 灯珠、9 颗红外发射管和 1 颗红外接收管。两个芯片通过 UART0 通信，使用 TL1 协议和 `115200 8N1` 串口参数。实体按键接在 ESP8266 的 GPIO5，短按切换灯光并记忆上次颜色。
 
 > AI in, AI out；本文档由 AI 编写，因此建议使用 AI 执行刷写工作。
 
-### 1. 让原厂超级碗接入局域网
+## 首次刷写
 
-未配网的原厂 LS034SL 上电后会自动连接以下默认 2.4G Wi-Fi：
+准备一台能运行 Python 3、Make 和 curl 的电脑。下列命令使用 fish 语法，均在仓库根目录执行。使用 Nix 时可先运行 `nix develop -c fish`。
 
-- **SSID**：`LifeSmart_AP`
-- **密码**：`12345678`（WPA2-PSK）
+### 1. 连接临时热点
 
-在你的路由器（或手机/电脑）上临时创建一个同名 2.4G 热点，给超级碗通电，几秒后在路由器的 DHCP 租约列表中找到 `NODE-XXXXXX` 对应的局域网 IP（例如 `192.168.2.218`）。
+创建一个 2.4 GHz 热点，名称为 `LifeSmart_AP`，密码为 `12345678`，加密方式为 WPA2-PSK。给未配网的超级碗通电，在 DHCP 租约中找到 `NODE-XXXXXX`。
 
-### 2. 执行首次免拆 LAN OTA
+让电脑和超级碗能够互相访问。下面的两个示例地址分别替换为超级碗和电脑在该网络中的实际地址。
 
-```bash
-nix develop
-make stock-ota DEVICE_IP=<设备IP> LOCAL_IP=<本机局域网IP>
+```fish
+set device 192.168.1.120
+set local_ip 192.168.1.100
+make stock-ota DEVICE_IP=$device LOCAL_IP=$local_ip
 ```
 
-脚本会在本机起一个临时 HTTP 服务，连接 `<设备IP>:12346` 下发升级指令；设备会自动拉取 `file.list`、`main.lua` 与 `app.lua`，校验 MD5 后重启两次并上线。
+电脑通过 TCP 12346 向原厂固件下发升级请求。超级碗从电脑的临时 HTTP 服务拉取 `file.list`、`main.lua` 和 `app.lua`。若下载超时，检查热点的客户端隔离设置以及电脑防火墙是否允许设备访问 TCP 18080。
 
-### 3. 配置正式 Wi-Fi、启用 Token 鉴权并撤销临时热点
+### 2. 配置日常使用的 Wi-Fi
 
-```bash
-# 写入正式 Wi-Fi
-curl -X POST "http://<设备IP>/ota/upload?file=wifi.conf" \
-  -d '{SSID="你的WiFi名称",Key="你的WiFi密码"}'
+等待设备重启，先用 `curl "http://$device/status"` 确认 HTTP 服务已启动。将下面的名称和密码换成实际值，保留 Lua 表的格式。
 
-# 可选：启用局域网访问 Token 鉴权（启用后 /light、/ir/*、/ota/*、/eval 均需携带 X-Token 或 Authorization: Bearer）
-curl -X POST "http://<设备IP>/ota/upload?file=auth.conf" \
-  -d '{TOKEN="你的随机Token"}'
-
-curl -X POST "http://<设备IP>/ota/reboot"
+```fish
+curl -fsS "http://$device/ota/upload?file=wifi.conf" \
+  --data-binary '{SSID="你的 Wi-Fi 名称",Key="你的 Wi-Fi 密码"}'
+curl -fsS -X POST "http://$device/ota/reboot"
 ```
 
-设备重启连上你的正式 Wi-Fi 后，即可删除路由器上的临时 `LifeSmart_AP` 热点。
+在目标网络的 DHCP 租约中找到超级碗，更新终端里的设备地址。确认能访问后即可关闭临时热点。
 
-> **防锁死逃生窗口**：即使启用了 `auth.conf` 且忘记 Token，以下任一方式均可免鉴权开放 `/ota/*` 进行重置或重刷：
->
-> 1. **开机前 30 秒**：重新插拔电源后 30 秒内自动开放 `/ota/*`；
-> 2. **长按实体按键 5 秒**：运行中长按按键约 5 秒（亮蓝灯提示），开放 60 秒 `/ota/*` 救援窗口。
-
-### 4. 后续无线更新
-
-```bash
-# 未启用鉴权
-make ota DEVICE_IP=<设备IP>
-
-# 已启用鉴权（或处于逃生窗口内可不传 --token）
-python3 tools/ota.py <设备IP> lua/main.lua lua/app.lua --token <你的Token> --reboot
+```fish
+set device 192.168.2.120
+curl -fsS "http://$device/status"
+curl -fsS "http://$device/state"
 ```
 
-`tools/ota.py` 会自动同步更新 `u_*` 与 `file.list` 校验文件，确保每次重启都通过原厂 `init.lua` 校验。
+- `app_loaded: true` 表示应用已启动。若为 `false`，查看 `app_err`。
+- `state.confirmed: true` 表示已收到 STM8 的灯光状态。此时可读取 `state.on` 和 `state.led_val`。
 
-## HTTP API（端口 80）
+## 接入 Home Assistant
 
-| 接口                      |  方法  | 说明                                                                                |
-| ------------------------- | :----: | ----------------------------------------------------------------------------------- |
-| `/status`                 | `GET`  | 返回剩余内存 `heap`、IP、MAC、RSSI、`app_loaded`                                    |
-| `/state`                  | `GET`  | 返回当前灯光状态（`on`、`r`、`g`、`b`、`led_val`）与最近学到的 `last_ir_hex`        |
-| `/light`                  | `POST` | JSON：`{"on":true/false}`、`{"color":"#00ff88"}` 或 `{"r":0,"g":255,"b":136}`       |
-| `/ir/learn`               | `POST` | JSON：`{"state":1}`，进入红外学习模式，按遥控器后从 `GET /state` 读取 `last_ir_hex` |
-| `/ir/send`                | `POST` | JSON：`{"hex":"..."}`，通过 STM8 发射任意协议的红外十六进制帧                       |
-| `/files`                  | `GET`  | 列出 SPIFFS 文件清单                                                                |
-| `/ota/upload?file=<name>` | `POST` | 上传文件至 SPIFFS                                                                   |
-| `/ota/delete?file=<name>` | `POST` | 删除 SPIFFS 中的指定文件                                                            |
-| `/ota/reboot`             | `POST` | 重启 ESP8266                                                                        |
-| `/eval`                   | `POST` | 执行 Lua 调试片段                                                                   |
+请自行请求 Coding Agent 接入。
 
-## 目录结构
+## HTTP 接口
 
-```text
-ls034sl/
-├── lua/
-│   ├── main.lua         # 安全启动 + Wi-Fi + 端口 80 HTTP OTA 救援服务
-│   ├── app.lua          # STM8S105 TL1 驱动（RGB 灯、NEC/原始红外收发、实体按键）
-│   └── init.lua         # 独立 init.lua（仅串口擦除 SPIFFS 兜底刷机时使用）
-├── tools/
-│   ├── stock_ota.py     # 原厂首次纯局域网免拆 OTA（TCP:12346）
-│   ├── ota.py           # 后续无线 HTTP OTA（自动维护 file.list 校验）
-│   └── upload_repl.py   # 串口 Lua REPL 上传脚本（备用）
-├── Makefile             # 常用刷机与状态检查快捷命令
-└── flake.nix            # Nix 开发环境（esptool、python3+pyserial、curl）
+设备通过 TCP 80 提供 HTTP 服务。灯光和红外操作使用 JSON 请求体。
+
+| 方法 | 路径                      | 用途                                                            |
+| ---- | ------------------------- | --------------------------------------------------------------- |
+| GET  | `/status`                 | 查看 IP、MAC、RSSI、剩余内存、应用加载与救援状态                |
+| GET  | `/state`                  | 读取设备标识、灯光状态、修订号和最近收到的红外帧                |
+| GET  | `/events?rev=N`           | 等待状态变化，返回与 `/state` 相同格式的快照                    |
+| POST | `/light`                  | 开关或调色，支持 `on`、`color`、`val` 或 `r/g/b`                |
+| POST | `/ir/learn`               | 使用 `{"state":1}` 开始学习，按遥控器后读取 `state.last_ir_hex` |
+| POST | `/ir/send`                | 使用 `{"hex":"..."}` 发射 STM8 格式的红外帧                     |
+| GET  | `/files`                  | 列出 SPIFFS 文件                                                |
+| POST | `/ota/upload?file=文件名` | 将请求体写入指定文件                                            |
+| POST | `/ota/delete?file=文件名` | 删除指定文件                                                    |
+| POST | `/ota/reboot`             | 重启 ESP8266                                                    |
+| POST | `/eval`                   | 执行 Lua 调试代码                                               |
+
+### 灯光控制与回读
+
+```fish
+curl -fsS "http://$device/light" -H 'Content-Type: application/json' -d '{"color":"#00ff88"}'
+curl -fsS "http://$device/state"
 ```
+
+`POST /light` 返回成功表示请求已提交。应用在启动时、写入后和运行期间用 `mep.mep_tl1get(1)` 查询 STM8。等到 `state.confirmed` 为真且 `state.led_val` 与目标值相符，才可确认输出已更新。上例的目标值是十进制 `65416`。未确认时应显示状态未知。回读反映控制器的输出，设备没有光学传感器。
+
+## 更新与恢复
+
+仅修改 `lua/app.lua` 时使用应用更新工具。它先核对启动程序、在设备上试编译备用文件，然后更新应用和校验清单，重启后检查 STM8 回读。期间应用会短暂停止，`main.lua` 和 `u_main.lua` 保持不变。
+
+```fish
+python3 tools/update_app.py $device lua/app.lua
+```
+
+需要同时更新启动程序和应用时，运行 `make ota DEVICE_IP=$device`。该操作会覆盖 HTTP 救援程序及其备用副本，刷写前应确认有独立可用的恢复途径。
+
+### 应用无法启动时
+
+`main.lua` 先启动 Wi-Fi 与 HTTP 救援服务，约 3 秒后再加载 `app.lua`。如果应用加载失败，先检查 `/status` 中的 `app_err`。开机约 25 秒后仍未取得 IP 时，设备会开启无密码热点 `LS034SL-Rescue`。
+
+默认配置允许局域网客户端直接调用调试和更新接口，请仅在可信网络使用。配套 HA 集成和应用更新工具均按无令牌配置工作。
+
+若自行配置了 `auth.conf`，常规请求可通过 `X-Token` 或 `Authorization: Bearer` 提交令牌。`/status` 始终可读。开机前 30 秒内可直接访问 `/ota/*`。应用正常运行时，长按实体按键约 5 秒，灯变蓝后可直接访问 `/ota/*` 60 秒。
